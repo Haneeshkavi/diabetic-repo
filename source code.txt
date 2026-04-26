@@ -1,0 +1,419 @@
+================================================================================
+                              SOURCE CODE
+================================================================================
+
+
+================================================================================
+                              FRONTEND
+================================================================================
+
+
+--------------------------------------------------------------------------------
+1. GlucoseChart Component (frontend/src/components/GlucoseChart.tsx)
+--------------------------------------------------------------------------------
+"use client";
+import { useMemo } from 'react';
+import React from 'react';
+import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler } from 'chart.js';
+import { Line } from 'react-chartjs-2';
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler);
+export interface Reading { value: number; recorded_at: string; }
+function _GlucoseChart({ readings }: { readings: Reading[] }) {
+  const data = {
+    labels: readings.map(r => new Date(r.recorded_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })),
+    datasets: [{ label: 'Glucose', data: readings.map(r => r.value), borderColor: '#6366f1',
+      backgroundColor: 'rgba(99,102,241,0.08)', borderWidth: 1.5, fill: true, tension: 0.4, pointRadius: 0 }],
+  };
+  const options = { responsive: true, maintainAspectRatio: false,
+    plugins: { legend: { display: false }, tooltip: { mode: 'index' as const, intersect: false } },
+    scales: { y: { min: 40, max: 300, grid: { color: 'rgba(255,255,255,0.04)' } }, x: { grid: { display: false } } },
+  };
+  return (
+    <div className="chart-card">
+      <div className="chart-header"><p className="section-title">Glucose Trend</p>
+        <span className="badge badge-green"><span className="live-dot" />Live</span></div>
+      <div style={{ height: '240px', width: '100%' }}>
+        {readings.length === 0 ? <p>Waiting for glucose data…</p> : <Line data={data} options={options as any} />}
+      </div>
+    </div>
+  );
+}
+export const GlucoseChart = React.memo(_GlucoseChart, (prev, next) => prev.readings.length === next.readings.length);
+
+
+--------------------------------------------------------------------------------
+2. AuthContext (frontend/src/context/AuthContext.tsx)
+--------------------------------------------------------------------------------
+"use client";
+import React, { createContext, useContext, useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import apiClient from '@/services/apiClient';
+interface User { id: string; email: string; }
+interface AuthContextType { user: User | null; isAuthenticated: boolean; isLoading: boolean; login: (user: User) => void; logout: () => void; }
+const AuthContext = createContext<AuthContextType>({ user: null, isAuthenticated: false, isLoading: true, login: () => {}, logout: () => {} });
+export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
+  const [user, setUser] = useState<User | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const router = useRouter();
+  useEffect(() => {
+    apiClient.get('/auth/profile').then(res => { if (res.data?.user) setUser(res.data.user); })
+      .catch(() => setUser(null)).finally(() => setIsLoading(false));
+  }, []);
+  const login = (newUser: User) => { setUser(newUser); router.push('/dashboard'); };
+  const logout = async () => { await apiClient.post('/auth/logout'); setUser(null); router.push('/'); };
+  return (<AuthContext.Provider value={{ user, isAuthenticated: !!user, isLoading, login, logout }}>{children}</AuthContext.Provider>);
+};
+export const useAuth = () => useContext(AuthContext);
+
+
+--------------------------------------------------------------------------------
+3. SocketContext (frontend/src/context/SocketContext.tsx)
+--------------------------------------------------------------------------------
+"use client";
+import React, { createContext, useContext, useEffect } from 'react';
+import { socket } from '@/services/socketClient';
+import { useAuth } from './AuthContext';
+const SocketContext = createContext<{ connected: boolean }>({ connected: false });
+export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
+  const { isAuthenticated, user } = useAuth();
+  useEffect(() => {
+    if (isAuthenticated && user?.id) {
+      if (!socket.connected) socket.connect();
+      socket.on('connect', () => { console.log("Socket connected naturally with session."); });
+      return () => { socket.disconnect(); };
+    } else { socket.disconnect(); }
+  }, [isAuthenticated, user?.id]);
+  return (<SocketContext.Provider value={{ connected: socket.connected }}>{children}</SocketContext.Provider>);
+};
+export const useSocketContext = () => useContext(SocketContext);
+
+
+--------------------------------------------------------------------------------
+4. Login & Registration Page (frontend/src/app/page.tsx)
+--------------------------------------------------------------------------------
+"use client";
+import { useState } from 'react';
+import { useAuth } from '@/context/AuthContext';
+import { Activity } from 'lucide-react';
+export default function Home() {
+  const { login } = useAuth();
+  const [isLogin, setIsLogin] = useState(true);
+  const [email, setEmail] = useState(''); const [password, setPassword] = useState('');
+  const [age, setAge] = useState(30); const [duration, setDuration] = useState(5);
+  const [diabetesType, setDiabetesType] = useState('TYPE_1'); const [meds, setMeds] = useState('INSULIN');
+  const [loading, setLoading] = useState(false);
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const endpoint = isLogin ? '/api/auth/login' : '/api/auth/register';
+    setLoading(true);
+    try {
+      const res = await fetch(`http://localhost:4000${endpoint}`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+        body: JSON.stringify(isLogin ? { email, password } : { email, password, age, duration_years: duration, diabetes_type: diabetesType, medication_type: meds })
+      });
+      const data = await res.json();
+      if (res.ok) login(data.user); else alert(data.error || 'Authentication failed');
+    } finally { setLoading(false); }
+  };
+  return (
+    <div className="auth-page"><div className="auth-box animate-fade-up">
+      <div className="auth-logo"><Activity size={22} /><h1>GlucHero</h1></div>
+      <form onSubmit={handleSubmit}><input type="email" value={email} onChange={e => setEmail(e.target.value)} required />
+        <input type="password" value={password} onChange={e => setPassword(e.target.value)} required />
+        <button type="submit" disabled={loading}>{loading ? 'Please wait…' : isLogin ? 'Continue →' : 'Create Account →'}</button>
+      </form></div></div>);
+}
+
+
+--------------------------------------------------------------------------------
+5. Dashboard Page (frontend/src/app/dashboard/page.tsx)
+--------------------------------------------------------------------------------
+"use client";
+import { useEffect } from 'react';
+import { useAuth } from '@/context/AuthContext';
+import { useSocketContext } from '@/context/SocketContext';
+import { socket } from '@/services/socketClient';
+import apiClient from '@/services/apiClient';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useGlucoseStore } from '@/stores/glucoseStore';
+import { GlucoseChart } from '@/components/GlucoseChart';
+import ScoreCard from '@/components/ScoreCard';
+import { Trophy, Activity, Target, AlertTriangle, Bell } from 'lucide-react';
+export default function Dashboard() {
+  const { user, logout } = useAuth();
+  const { connected } = useSocketContext();
+  const queryClient = useQueryClient();
+  const { readings, setInitialReadings, addReading } = useGlucoseStore();
+  const { data: dashboardData, isLoading } = useQuery({
+    queryKey: ['dashboard', user?.id],
+    queryFn: async () => { const res = await apiClient.get('/user/dashboard'); return res.data; },
+    enabled: !!user?.id,
+  });
+  useEffect(() => { if (dashboardData?.readings) setInitialReadings(dashboardData.readings); }, [dashboardData]);
+  useEffect(() => {
+    if (connected && user?.id) {
+      socket.on('GLUCOSE_UPDATE', (p) => { addReading({ value: p.reading, recorded_at: p.timestamp }); });
+      socket.on('HYPO_ALERT', () => {});
+      return () => { socket.off('GLUCOSE_UPDATE'); socket.off('HYPO_ALERT'); };
+    }
+  }, [connected, user?.id]);
+}
+
+
+--------------------------------------------------------------------------------
+6. API Client Service (frontend/src/services/apiClient.ts)
+--------------------------------------------------------------------------------
+import axios from 'axios';
+const baseURL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
+// Create a configured Axios instance
+export const apiClient = axios.create({
+  baseURL,
+  withCredentials: true,  // Crucial for attaching HTTPOnly cookies
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+export default apiClient;
+
+
+--------------------------------------------------------------------------------
+7. Glucose Store - Zustand (frontend/src/stores/glucoseStore.ts)
+--------------------------------------------------------------------------------
+import { create } from 'zustand';
+interface Reading { value: number; recorded_at: string; }
+interface GlucoseState {
+  readings: Reading[];
+  setInitialReadings: (readings: Reading[]) => void;
+  addReading: (reading: Reading) => void;
+}
+export const useGlucoseStore = create<GlucoseState>((set) => ({
+  readings: [],
+  setInitialReadings: (readings) => set({ readings: readings.slice(-100) }),
+  addReading: (reading) =>
+    set((state) => ({
+      readings: [...state.readings.slice(-99), reading],  // Cap to 100 items
+    })),
+}));
+
+
+================================================================================
+                              BACKEND
+================================================================================
+
+
+--------------------------------------------------------------------------------
+1. Server Entry Point (backend/server.js)
+--------------------------------------------------------------------------------
+const express = require('express');
+const http = require('http');
+const cors = require('cors');
+const cookieParser = require('cookie-parser');
+const { Server } = require('socket.io');
+const { startCGMSimulator } = require('./workers/cgmSimulator');
+const { startLeaderboardScheduler } = require('./workers/leaderboardScheduler');
+const { startMatchmakingWorker } = require('./engines/matchmakingEngine');
+const { startEventProcessor } = require('./processors/eventProcessor');
+const authRouter = require('./routes/auth');
+const communityRouter = require('./routes/community');
+const userRouter = require('./routes/user');
+const roomRouter = require('./routes/room');
+const app = express();
+app.use(cors({ origin: 'http://localhost:3000', credentials: true }));
+app.use(express.json()); app.use(cookieParser());
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: 'http://localhost:3000', credentials: true } });
+app.use('/api/auth', authRouter); app.use('/api/community', communityRouter);
+app.use('/api/user', userRouter); app.use('/api/rooms', roomRouter);
+io.on('connection', (socket) => {
+  socket.on('join', (userId) => { socket.join(`user_${userId}`); });
+  socket.on('disconnect', () => console.log(`Socket disconnected: ${socket.id}`));
+});
+const PORT = process.env.PORT || 4000;
+server.listen(PORT, () => { startEventProcessor(io); startCGMSimulator(); startLeaderboardScheduler(); startMatchmakingWorker(); });
+
+
+--------------------------------------------------------------------------------
+2. Auth Controller (backend/controllers/authController.js)
+--------------------------------------------------------------------------------
+const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const prisma = require('../utils/prisma');
+async function register(req, res) {
+  try {
+    const { email, password, age, diabetes_type, medication_type, duration_years } = req.body;
+    const existingUser = await prisma.users.findUnique({ where: { email } });
+    if (existingUser) return res.status(400).json({ error: 'Email already in use' });
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const user = await prisma.users.create({ data: { email, password_hash: hashedPassword,
+      profile: { create: { age, diabetes_type, medication_type, duration_years } },
+      pending_match: { create: { age, diabetes_type, medication_type, duration_years } } } });
+    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    res.cookie('token', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 7*24*60*60*1000 });
+    res.json({ user: { id: user.id, email: user.email } });
+  } catch (error) { res.status(500).json({ error: 'Internal server error' }); }
+}
+async function login(req, res) {
+  try {
+    const { email, password } = req.body;
+    const user = await prisma.users.findUnique({ where: { email } });
+    if (!user) return res.status(400).json({ error: 'Invalid credentials' });
+    const valid = await bcrypt.compare(password, user.password_hash);
+    if (!valid) return res.status(400).json({ error: 'Invalid credentials' });
+    const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: '7d' });
+    res.cookie('token', token, { httpOnly: true, sameSite: 'lax', maxAge: 7*24*60*60*1000 });
+    res.json({ user: { id: user.id, email: user.email } });
+  } catch (error) { res.status(500).json({ error: 'Internal server error' }); }
+}
+module.exports = { register, login };
+
+
+--------------------------------------------------------------------------------
+3. Scoring Engine (backend/engines/scoringEngine.js)
+--------------------------------------------------------------------------------
+const prisma = require('../utils/prisma');
+async function calculateScore(userId, readingId, value) {
+  const userProf = await prisma.profiles.findUnique({ where: { user_id: userId } });
+  if (!userProf) return null;
+  // Base Points (BP) based on glucose range
+  let basePoints = -10;
+  if (value >= 80 && value <= 150) basePoints = 10;
+  else if (value >= 151 && value <= 180) basePoints = 5;
+  else if (value >= 70 && value <= 79) basePoints = 3;
+  // Age-Based Fairness Multiplier (Am)
+  let am = 1.0;
+  if (userProf.age <= 30) am = 0.9;
+  else if (userProf.age >= 46 && userProf.age <= 60) am = 1.1;
+  else if (userProf.age > 60) am = 1.2;
+  // Duration-Based Fairness Multiplier (Dm)
+  let dm = 1.0;
+  if (userProf.duration_years >= 5 && userProf.duration_years <= 10) dm = 0.95;
+  else if (userProf.duration_years > 10) dm = 0.9;
+  const fm = (am + dm) / 2;
+  const eventScore = basePoints * fm;
+  await prisma.scores.create({ data: { user_id: userId, reading_id: readingId, base_points: basePoints, fairness_multiplier: fm, event_score: eventScore } });
+  return eventScore;
+}
+module.exports = { calculateScore };
+
+
+--------------------------------------------------------------------------------
+4. Matchmaking Engine (backend/engines/matchmakingEngine.js)
+--------------------------------------------------------------------------------
+const prisma = require('../utils/prisma');
+async function processMatchmakingQueue() {
+  const pendingUsers = await prisma.pendingMatchQueues.findMany({ orderBy: { joined_queue_at: 'asc' } });
+  if (pendingUsers.length < 10) return;
+  const buckets = {};
+  pendingUsers.forEach(user => {
+    const ageBucket = Math.floor(user.age / 10) * 10;
+    const durBucket = Math.floor(user.duration_years / 5) * 5;
+    const key = `${user.diabetes_type}_${user.medication_type}_${ageBucket}_${durBucket}`;
+    if (!buckets[key]) buckets[key] = [];
+    buckets[key].push(user);
+  });
+  for (const [key, queuedUsers] of Object.entries(buckets)) {
+    while (queuedUsers.length >= 10) {
+      const roomSize = Math.min(queuedUsers.length, 15);
+      const players = queuedUsers.splice(0, roomSize);
+      const newRoom = await prisma.rooms.create({ data: { name: `Squad ${Math.random().toString(36).substring(7).toUpperCase()}`, capacity: roomSize, match_type: 'STANDARD' } });
+      await prisma.roomMembers.createMany({ data: players.map(p => ({ room_id: newRoom.id, user_id: p.user_id })) });
+      await prisma.pendingMatchQueues.deleteMany({ where: { user_id: { in: players.map(p => p.user_id) } } });
+    }
+  }
+}
+function startMatchmakingWorker() {
+  const cron = require('node-cron');
+  cron.schedule('*/10 * * * *', async () => { try { await processMatchmakingQueue(); } catch(err) { console.error('Matchmaking failure:', err); } });
+}
+module.exports = { startMatchmakingWorker };
+
+
+--------------------------------------------------------------------------------
+5. Auth Middleware (backend/middleware/auth.js)
+--------------------------------------------------------------------------------
+const jwt = require('jsonwebtoken');
+function authenticateToken(req, res, next) {
+  let token = null;
+  if (req.cookies && req.cookies.token) {
+    token = req.cookies.token;
+  } else {
+    const authHeader = req.headers['authorization'];
+    token = authHeader && authHeader.split(' ')[1];
+  }
+  if (!token) return res.sendStatus(401);
+  jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
+    if (err) return res.sendStatus(403);
+    req.user = user;
+    next();
+  });
+}
+module.exports = authenticateToken;
+
+
+--------------------------------------------------------------------------------
+6. Leaderboard Scheduler (backend/workers/leaderboardScheduler.js)
+--------------------------------------------------------------------------------
+const cron = require('node-cron');
+const prisma = require('../utils/prisma');
+const startLeaderboardScheduler = () => {
+  cron.schedule('0 * * * *', async () => {
+    try {
+      const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+      const dailyScores = await prisma.dailyScores.findMany({ where: { record_date: today }, include: { user: { include: { profile: true } } } });
+      // GLOBAL TIE BREAKER: 1.Score 2.TIR% 3.Lowest Hypo Count
+      const globalRankings = dailyScores.sort((a, b) => {
+        if (b.total_score !== a.total_score) return b.total_score - a.total_score;
+        if (b.time_in_range_pct !== a.time_in_range_pct) return b.time_in_range_pct - a.time_in_range_pct;
+        return a.hypo_events_count - b.hypo_events_count;
+      }).map((ds, i) => ({ rank: i + 1, user_id: ds.user_id, email: ds.user.email, total_score: ds.total_score, tir: ds.time_in_range_pct }));
+      await prisma.leaderboardSnapshots.create({ data: { scope: 'GLOBAL', timeframe: 'DAILY', rankings: globalRankings } });
+      // ROOM-LEVEL LEADERBOARDS
+      const rooms = await prisma.rooms.findMany({ include: { members: true } });
+      for (const room of rooms) {
+        const memberIds = room.members.map(m => m.user_id);
+        const roomScores = dailyScores.filter(ds => memberIds.includes(ds.user_id));
+        const roomRankings = roomScores.sort((a, b) => b.total_score - a.total_score).map((ds, i) => ({ rank: i + 1, user_id: ds.user_id, total_score: ds.total_score }));
+        await prisma.leaderboardSnapshots.create({ data: { scope: `ROOM_${room.id}`, timeframe: 'DAILY', room_id: room.id, rankings: roomRankings } });
+      }
+    } catch (error) { console.error('Leaderboard error:', error); }
+  });
+};
+module.exports = { startLeaderboardScheduler };
+
+
+--------------------------------------------------------------------------------
+7. Event Processor (backend/processors/eventProcessor.js)
+--------------------------------------------------------------------------------
+const { Worker } = require('bullmq');
+const connection = require('../config/redis');
+const prisma = require('../utils/prisma');
+const { detectSpike } = require('../engines/spikeDetection');
+const { monitorSafety } = require('../engines/hypoglycemiaMonitor');
+const { calculateScore } = require('../engines/scoringEngine');
+const { aggregateDaily } = require('../engines/dailyAggregation');
+function startEventProcessor(io) {
+  const worker = new Worker('cgm_readings_queue', async job => {
+    const { user_id, glucose_value, timestamp } = job.data;
+    const user = await prisma.users.findUnique({ where: { id: user_id } });
+    if (!user || (user.scoring_disabled_until && user.scoring_disabled_until > new Date(timestamp))) return;
+    // 1. Insert Reading
+    const reading = await prisma.glucoseReadings.create({ data: { user_id, value: glucose_value, recorded_at: new Date(timestamp), is_simulated: true } });
+    // 2. Spike Detection
+    const spike = await detectSpike(user_id, glucose_value, timestamp);
+    if (spike.isSpike) await prisma.spikeEvents.create({ data: { user_id, start_time: new Date(timestamp), initial_value: spike.baseline, peak_value: glucose_value, delta: spike.delta } });
+    // 3. Hypo Safety Monitor
+    const safety = await monitorSafety(user_id, glucose_value, timestamp);
+    // 4 & 5. Scoring & Aggregation
+    let dailyStatus = null;
+    if (safety.safe) { const pts = await calculateScore(user_id, reading.id, glucose_value); if (pts !== null) dailyStatus = await aggregateDaily(user_id, pts, glucose_value, timestamp); }
+    // 6. Broadcast via WebSocket
+    if (io) io.to(`user_${user_id}`).emit('GLUCOSE_UPDATE', { reading: glucose_value, timestamp, spikeEvent: spike.isSpike ? spike : null, safetyAlert: !safety.safe, dailyScore: dailyStatus });
+  }, { connection });
+  worker.on('failed', (job, err) => { console.error(`Job failed: ${job.id}`, err); });
+}
+module.exports = { startEventProcessor };
+
+
+================================================================================
+                          END OF SOURCE CODE
+================================================================================

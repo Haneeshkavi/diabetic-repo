@@ -1,0 +1,7 @@
+async function logout(req, res) {
+  res.clearCookie('token');
+  res.json({ message: 'Logged out successfully' });
+}
+
+// Add logout to existing exports
+// Note: Handled dynamically below.
