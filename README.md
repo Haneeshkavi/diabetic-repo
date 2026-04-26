@@ -1,4 +1,4 @@
-# GlucHero - Multiplayer Gamified Digital Diabetes Care
+# Gluc - Multiplayer Gamified Digital Diabetes Care
 
 A gamified application encouraging healthy habits using glucose tracking, social rooms, and competition. Built using Next.js (Frontend), Node.js (Backend, Express), PostgreSQL, Redis, and WebSockets.
 
